@@ -2,7 +2,8 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { Client, LocalAuth } from 'whatsapp-web.js';
+import whatsappWeb from 'whatsapp-web.js';
+const { Client, LocalAuth } = whatsappWeb;
 import qrcode from 'qrcode-terminal';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -127,3 +128,4 @@ app.delete('/mcp', async (req, res) => {
   await transport.handleRequest(req, res);
 });
 app.listen(PORT, '0.0.0.0', () => console.error(`[MuseWhats] Remote MCP endpoint listening on port ${PORT}`));
+
