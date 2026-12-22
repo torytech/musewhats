@@ -1,0 +1,129 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { Client, LocalAuth } from 'whatsapp-web.js';
+import qrcode from 'qrcode-terminal';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+
+const PORT = Number(process.env.PORT || 3000);
+const API_KEY = process.env.MUSEWHATS_API_KEY;
+if (!API_KEY || API_KEY.length < 32) {
+  console.error('[MuseWhats] Set MUSEWHATS_API_KEY to a random secret of at least 32 characters.');
+  process.exit(1);
+}
+
+const dataPath = process.env.WHATSAPP_DATA_PATH || '/data';
+fs.mkdirSync(dataPath, { recursive: true });
+const client = new Client({
+  authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: path.join(dataPath, '.wwebjs_auth') }),
+  puppeteer: {
+    headless: true,
+    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+  },
+  takeoverOnConflict: false,
+  restartOnAuthFail: true
+});
+let ready = false;
+let lastError = null;
+client.on('qr', qr => {
+  console.error('\n[MuseWhats] Scan this QR with WhatsApp > Linked devices > Link a device:');
+  qrcode.generate(qr, { small: true });
+});
+client.on('authenticated', () => console.error('[MuseWhats] WhatsApp authenticated.'));
+client.on('ready', () => { ready = true; lastError = null; console.error('[MuseWhats] WhatsApp session ready.'); });
+client.on('auth_failure', msg => { ready = false; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
+client.on('disconnected', reason => { ready = false; console.error('[MuseWhats] Disconnected:', reason); });
+client.initialize().catch(err => { lastError = err.message; console.error('[MuseWhats] Initialization error:', err); });
+
+const out = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
+const needReady = () => { if (!ready) throw new Error('WhatsApp is not connected yet. Check server logs for the QR code, then link this device in WhatsApp.'); };
+function createMcpServer() {
+  const server = new McpServer({ name: 'musewhats-remote', version: '0.2.0' });
+  server.tool('whatsapp_status', 'Check whether the personal WhatsApp session is connected.', {}, async () => out({ connected: ready, lastError }));
+  server.tool('whatsapp_list_chats', 'List recent WhatsApp chats with names, IDs and unread counts.', { limit: z.number().int().min(1).max(100).default(20) }, async ({ limit }) => {
+    needReady(); const chats = await client.getChats();
+    return out(chats.slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, isGroup: c.isGroup, unreadCount: c.unreadCount, timestamp: c.timestamp, archived: c.archived })));
+  });
+  server.tool('whatsapp_get_messages', 'Read messages currently available in a WhatsApp chat. WhatsApp Web does not expose a complete cloud archive.', { chatId: z.string(), limit: z.number().int().min(1).max(100).default(30) }, async ({ chatId, limit }) => {
+    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
+    const msgs = await chat.fetchMessages({ limit });
+    return out(msgs.map(m => ({ id: m.id._serialized, from: m.from, to: m.to, author: m.author, body: m.body, type: m.type, timestamp: m.timestamp, fromMe: m.fromMe, hasMedia: m.hasMedia, quotedMessageId: m.hasQuotedMsg ? 'available' : null })));
+  });
+  server.tool('whatsapp_search_messages', 'Search text in the recent messages currently available in loaded chats. This is not a full account archive search.', { query: z.string().min(1), chatLimit: z.number().int().min(1).max(50).default(20), messagesPerChat: z.number().int().min(1).max(100).default(40) }, async ({ query, chatLimit, messagesPerChat }) => {
+    needReady(); const chats = (await client.getChats()).slice(0, chatLimit); const hits = [];
+    for (const chat of chats) { const msgs = await chat.fetchMessages({ limit: messagesPerChat }); for (const m of msgs) if ((m.body || '').toLowerCase().includes(query.toLowerCase())) hits.push({ chatId: chat.id._serialized, chatName: chat.name, id: m.id._serialized, body: m.body, timestamp: m.timestamp, fromMe: m.fromMe }); }
+    return out(hits.slice(0, 100));
+  });
+  server.tool('whatsapp_list_contacts', 'List saved WhatsApp contacts visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) => {
+    needReady(); const contacts = await client.getContacts();
+    return out(contacts.filter(c => c.isMyContact).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, pushname: c.pushname, number: c.number, isBusiness: c.isBusiness })));
+  });
+  server.tool('whatsapp_list_groups', 'List WhatsApp groups visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) => {
+    needReady(); const chats = await client.getChats();
+    return out(chats.filter(c => c.isGroup).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, unreadCount: c.unreadCount, participantCount: c.participants?.length ?? null })));
+  });
+  server.tool('whatsapp_send_message', 'Send a text message. Use only after the user explicitly approves the exact recipient and exact message text.', { chatId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, message }) => {
+    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
+    const sent = await chat.sendMessage(message);
+    return out({ sent: true, messageId: sent.id._serialized, chatId, body: sent.body, timestamp: sent.timestamp });
+  });
+  server.tool('whatsapp_reply_message', 'Reply to a specific message. Use only after the user explicitly approves the exact recipient and exact reply text.', { chatId: z.string(), messageId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, messageId, message }) => {
+    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
+    const msgs = await chat.fetchMessages({ limit: 100 }); const target = msgs.find(m => m.id._serialized === messageId);
+    if (!target) throw new Error('Target message not found in currently available messages');
+    const sent = await target.reply(message);
+    return out({ sent: true, messageId: sent.id._serialized, inReplyTo: messageId, chatId, body: sent.body });
+  });
+  return server;
+}
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.get('/health', (_req, res) => res.json({ ok: true, whatsappConnected: ready, lastError }));
+app.use('/mcp', (req, res, next) => {
+  const auth = req.get('authorization') || '';
+  const supplied = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const a = Buffer.from(supplied); const b = Buffer.from(API_KEY);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Unauthorized' });
+  next();
+});
+const transports = new Map();
+app.post('/mcp', async (req, res) => {
+  try {
+    const sessionId = req.get('mcp-session-id');
+    let transport;
+    if (sessionId && transports.has(sessionId)) {
+      transport = transports.get(sessionId);
+    } else if (!sessionId && isInitializeRequest(req.body)) {
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: id => transports.set(id, transport),
+        onsessionclosed: id => transports.delete(id)
+      });
+      transport.onclose = () => { if (transport.sessionId) transports.delete(transport.sessionId); };
+      await createMcpServer().connect(transport);
+    } else {
+      return res.status(400).json({ error: 'Bad Request: missing or invalid MCP session' });
+    }
+    await transport.handleRequest(req, res, req.body);
+  } catch (error) {
+    console.error('[MuseWhats] MCP POST error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'MCP request failed' });
+  }
+});
+app.get('/mcp', async (req, res) => {
+  const transport = transports.get(req.get('mcp-session-id'));
+  if (!transport) return res.status(400).send('Unknown MCP session');
+  await transport.handleRequest(req, res);
+});
+app.delete('/mcp', async (req, res) => {
+  const transport = transports.get(req.get('mcp-session-id'));
+  if (!transport) return res.status(400).send('Unknown MCP session');
+  await transport.handleRequest(req, res);
+});
+app.listen(PORT, '0.0.0.0', () => console.error(`[MuseWhats] Remote MCP endpoint listening on port ${PORT}`));

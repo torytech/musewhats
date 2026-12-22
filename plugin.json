@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "musewhats",
+  "version": "0.2.0",
+  "description": "Remote, token-protected MCP connector for a personal WhatsApp Web session, deployable for Meta Muse.",
+  "author": {
+    "name": "OpenAI user"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "MuseWhats",
+        "shortDescription": "Personal WhatsApp MCP connector",
+        "longDescription": "A self-hostable remote Streamable HTTP MCP server for a personal WhatsApp linked-device session. Supports chat discovery, message reading and search, contacts, groups, sending and replying. Requires deployment with a persistent volume and a private bearer token. Uses unofficial WhatsApp Web automation.",
+        "developerName": "Personal plugin",
+        "category": "Productivity",
+        "capabilities": [
+          "Connect to external services"
+        ],
+        "defaultPrompt": "Connect to my secured remote MuseWhats MCP endpoint. Start with read-only WhatsApp status, chat discovery and message review. Ask for confirmation before sending or replying, including approval of the exact recipient and exact message text."
+      }
+    }
+  }
+}

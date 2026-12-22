@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "musewhats": {
+      "type": "http",
+      "url": "https://YOUR-RAILWAY-DOMAIN/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MUSEWHATS_API_KEY}"
+      }
+    }
+  }
+}

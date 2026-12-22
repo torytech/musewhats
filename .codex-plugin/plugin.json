@@ -1,0 +1,18 @@
+{
+  "interface": {
+    "capabilities": ["Connect to external services"],
+    "category": "Productivity",
+    "defaultPrompt": "Connect to my secured remote MuseWhats MCP endpoint. Start with read-only WhatsApp status, chat discovery and message review. Ask for confirmation before sending or replying, including approval of the exact recipient and exact message text.",
+    "developerName": "John Toriola",
+    "displayName": "MuseWhats",
+    "longDescription": "A self-hostable remote Streamable HTTP MCP server for a personal WhatsApp linked-device session. Supports chat discovery, message reading and search, contacts, groups, sending and replying. Requires deployment with a persistent volume and a private bearer token. Uses unofficial WhatsApp Web automation.",
+    "shortDescription": "Remote personal WhatsApp MCP connector"
+  },
+  "name": "musewhats",
+  "version": "0.2.0",
+  "description": "Remote, token-protected MCP connector for a personal WhatsApp Web session, deployable for Meta Muse.",
+  "author": { "name": "John Toriola", "email": "toriolajohn23@gmail.com" },
+  "keywords": ["whatsapp", "muse", "mcp", "personal assistant"],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}
