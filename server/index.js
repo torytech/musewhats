@@ -10,21 +10,35 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
 const PORT = Number(process.env.PORT || 3000);
-const API_KEY = process.env.MUSEWHATS_API_KEY;
-if (!API_KEY || API_KEY.length < 32) {
-  console.error('[MuseWhats] Set MUSEWHATS_API_KEY to a random secret of at least 32 characters.');
+
+const AUTH0_DOMAIN = process.env.AUTH0_DOMAIN;
+const AUTH0_AUDIENCE = process.env.AUTH0_AUDIENCE;
+
+if (!AUTH0_DOMAIN || !AUTH0_AUDIENCE) {
+  console.error('[MuseWhats] AUTH0_DOMAIN and AUTH0_AUDIENCE must be configured.');
   process.exit(1);
 }
+
+const AUTH0_ISSUER = `https://${AUTH0_DOMAIN}/`;
+const AUTH0_JWKS = createRemoteJWKSet(
+  new URL(`${AUTH0_ISSUER}.well-known/jwks.json`)
+);
 
 const dataPath = process.env.WHATSAPP_DATA_PATH || '/data';
 fs.mkdirSync(dataPath, { recursive: true });
 const authPath = path.join(dataPath, '.wwebjs_auth');
+
 // Chromium locks its profile to one hostname. Every new container has a new one, so a lock left
 // on the volume by the previous container would stop the browser from launching.
 for (const file of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
   fs.rmSync(path.join(authPath, 'session-musewhats-personal', file), { force: true });
 }
+
+
+
 const client = new Client({
   authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: authPath }),
   authTimeoutMs: 60000,
@@ -94,13 +108,81 @@ function createMcpServer() {
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.get('/health', (_req, res) => res.json({ ok: true, whatsappConnected: ready, lastError }));
-app.use('/mcp', (req, res, next) => {
-  const auth = req.get('authorization') || '';
-  const supplied = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const a = Buffer.from(supplied); const b = Buffer.from(API_KEY);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Unauthorized' });
-  next();
+app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
+  res.json({
+    resource: 'https://musewhats-production.up.railway.app/mcp',
+    authorization_servers: [
+      AUTH0_ISSUER
+    ],
+    bearer_methods_supported: ['header'],
+    scopes_supported: ['whatsapp:read', 'whatsapp:write']
+  });
 });
+app.use('/mcp', async (req, res, next) => {
+  const auth = req.get('authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+
+  if (!token) {
+    return res.status(401)
+     .set('WWW-Authenticate', 'Bearer resource_metadata="https://musewhats-production.up.railway.app/.well-known/oauth-protected-resource/mcp"')
+      .json({ error: 'Missing access token' });
+  }
+
+  try {
+    const { payload } = await jwtVerify(token, AUTH0_JWKS, {
+      issuer: AUTH0_ISSUER,
+      audience: AUTH0_AUDIENCE,
+      algorithms: ['RS256']
+    });
+
+    const permissions = payload.permissions || [];
+    const scopes = typeof payload.scope === 'string'
+      ? payload.scope.split(' ')
+      : [];
+
+    const requests = Array.isArray(req.body) ? req.body : [req.body];
+
+    const writeTools = [
+      'whatsapp_send_message',
+      'whatsapp_reply_message'
+    ];
+
+    const needsWrite = requests.some(request =>
+      request?.method === 'tools/call' &&
+      writeTools.includes(request?.params?.name)
+    );
+
+    const hasPermission = permission =>
+  permissions.includes(permission) || scopes.includes(permission);
+
+if (!hasPermission('whatsapp:read')) {
+  return res.status(403).json({
+    error: 'Insufficient permissions',
+    required: 'whatsapp:read'
+  });
+}
+
+if (needsWrite && !hasPermission('whatsapp:write')) {
+  return res.status(403).json({
+    error: 'Insufficient permissions',
+    required: 'whatsapp:write'
+  });
+}
+
+    next();
+  } catch (error) {
+    console.error(
+      '[MuseWhats] Token verification failed:',
+      error.code || error.message
+    );
+
+    return res.status(401)
+      .set('WWW-Authenticate', 'Bearer error="invalid_token"')
+      .json({ error: 'Invalid or expired access token' });
+  }
+});
+
+
 const transports = new Map();
 app.post('/mcp', async (req, res) => {
   try {
