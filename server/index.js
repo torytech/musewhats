@@ -19,8 +19,15 @@ if (!API_KEY || API_KEY.length < 32) {
 
 const dataPath = process.env.WHATSAPP_DATA_PATH || '/data';
 fs.mkdirSync(dataPath, { recursive: true });
+const authPath = path.join(dataPath, '.wwebjs_auth');
+// Chromium locks its profile to one hostname. Every new container has a new one, so a lock left
+// on the volume by the previous container would stop the browser from launching.
+for (const file of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+  fs.rmSync(path.join(authPath, 'session-musewhats-personal', file), { force: true });
+}
 const client = new Client({
-  authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: path.join(dataPath, '.wwebjs_auth') }),
+  authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: authPath }),
+  authTimeoutMs: 60000,
   puppeteer: {
     headless: true,
     executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
@@ -39,7 +46,8 @@ client.on('authenticated', () => console.error('[MuseWhats] WhatsApp authenticat
 client.on('ready', () => { ready = true; lastError = null; console.error('[MuseWhats] WhatsApp session ready.'); });
 client.on('auth_failure', msg => { ready = false; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
 client.on('disconnected', reason => { ready = false; console.error('[MuseWhats] Disconnected:', reason); });
-client.initialize().catch(err => { lastError = err.message; console.error('[MuseWhats] Initialization error:', err); });
+// Startup sometimes stalls before the QR code appears. Exit so the restart policy tries again.
+client.initialize().catch(err => { console.error('[MuseWhats] Initialization error:', err); process.exit(1); });
 
 const out = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const needReady = () => { if (!ready) throw new Error('WhatsApp is not connected yet. Check server logs for the QR code, then link this device in WhatsApp.'); };
