@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import whatsappWeb from 'whatsapp-web.js';
 const { Client, LocalAuth } = whatsappWeb;
 import qrcode from 'qrcode-terminal';
+import QRCode from 'qrcode';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
@@ -53,6 +54,8 @@ let lastError = null;
 let initInProgress = false;
 let retryTimer = null;
 let initAttempt = 0;
+let latestQr = null;
+let latestQrAt = null;
 
 function createClient() {
   const c = new Client({
@@ -69,14 +72,18 @@ function createClient() {
     restartOnAuthFail: true
   });
   c.on('qr', qr => {
+    latestQr = qr;
+    latestQrAt = Date.now();
     console.error('\n[MuseWhats] Scan this QR with WhatsApp > Linked devices > Link a device:');
     qrcode.generate(qr, { small: true });
   });
-  c.on('authenticated', () => console.error('[MuseWhats] WhatsApp authenticated.'));
-  c.on('ready', () => { ready = true; lastError = null; initAttempt = 0; console.error('[MuseWhats] WhatsApp session ready.'); });
-  c.on('auth_failure', msg => { ready = false; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
+  c.on('authenticated', () => { latestQr = null; latestQrAt = null; console.error('[MuseWhats] WhatsApp authenticated.'); });
+  c.on('ready', () => { ready = true; latestQr = null; latestQrAt = null; lastError = null; initAttempt = 0; console.error('[MuseWhats] WhatsApp session ready.'); });
+  c.on('auth_failure', msg => { ready = false; latestQr = null; latestQrAt = null; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
   c.on('disconnected', reason => {
     ready = false;
+    latestQr = null;
+    latestQrAt = null;
     console.error('[MuseWhats] Disconnected:', reason);
     if (c === client && !initInProgress) scheduleRetry();
   });
@@ -166,6 +173,61 @@ function createMcpServer() {
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
+
+// QR pairing page. The QR code is a pairing credential, so both routes require the
+// MUSEWHATS_API_KEY (query ?key= for browser use, or x-api-key / Bearer header).
+// Never log the key or the QR string, and never cache these responses.
+function qrAuthorized(req) {
+  const expected = process.env.MUSEWHATS_API_KEY || '';
+  if (!expected) return false;
+  const auth = req.get('authorization') || '';
+  const provided = String(req.query.key || req.get('x-api-key') || (auth.startsWith('Bearer ') ? auth.slice(7) : ''));
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function requireQrAuth(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  if (!process.env.MUSEWHATS_API_KEY) return res.status(503).send('MUSEWHATS_API_KEY is not configured on the server.');
+  if (!qrAuthorized(req)) return res.status(401).send('Unauthorized. Open this page with ?key=<MUSEWHATS_API_KEY>.');
+  next();
+}
+app.get('/qr.png', requireQrAuth, async (_req, res) => {
+  if (ready) return res.status(410).send('WhatsApp is already connected.');
+  if (!latestQr) return res.status(404).send('No QR code yet. Wait a few seconds and refresh.');
+  try {
+    const png = await QRCode.toBuffer(latestQr, { type: 'png', width: 640, margin: 2, errorCorrectionLevel: 'M' });
+    res.type('png').send(png);
+  } catch (err) {
+    console.error('[MuseWhats] QR render failed:', err?.message || err);
+    res.status(500).send('Could not render QR code.');
+  }
+});
+app.get('/qr', requireQrAuth, (req, res) => {
+  const key = encodeURIComponent(String(req.query.key || ''));
+  const status = ready ? 'Connected. WhatsApp is linked, you can close this page.'
+    : latestQr ? 'Waiting for scan. The QR refreshes automatically, scan the newest one.'
+    : 'No QR code yet. Wait a few seconds, this page refreshes automatically.';
+  res.type('html').send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MuseWhats QR</title>
+<style>body{font-family:system-ui,sans-serif;text-align:center;padding:24px}img{width:min(88vw,520px);height:auto;image-rendering:pixelated}</style>
+</head><body>
+<h1>Link MuseWhats</h1>
+<p>${status}</p>
+${ready ? '' : `<img id="qr" alt="WhatsApp QR code" src="/qr.png?key=${key}&t=${Date.now()}">`}
+<p>On your phone: WhatsApp &gt; Linked devices &gt; Link a device, then scan the QR above.</p>
+<script>
+setInterval(() => {
+  const img = document.getElementById('qr');
+  if (img) img.src = '/qr.png?key=${key}&t=' + Date.now();
+  else location.reload();
+}, 5000);
+</script>
+</body></html>`);
+});
+
 app.get('/health', (_req, res) => res.json({ ok: true, whatsappConnected: ready, lastError }));
 app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
   res.json({

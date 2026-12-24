@@ -17,7 +17,7 @@ MuseWhats is a self-hostable remote MCP server that lets Meta Muse or another co
 3. Add a Railway Volume mounted at `/data`. This is essential. Without it, a redeploy can erase the WhatsApp linked-device session.
 4. Add variable `MUSEWHATS_API_KEY` with a random secret of at least 32 characters. Set `WHATSAPP_DATA_PATH=/data`.
 5. Deploy. Wait for `/health` to return JSON.
-6. Open the deployment logs. Scan the QR code using WhatsApp > Linked devices > Link a device. Do not share the QR code or the API key.
+6. Open `https://YOUR-RAILWAY-DOMAIN/qr?key=<MUSEWHATS_API_KEY>` in a browser and scan the QR image using WhatsApp > Linked devices > Link a device. The page refreshes the QR automatically. (The QR also still prints in the deployment logs.) Do not share the QR code, that link, or the API key; anyone with the link can link a device while a QR is active.
 7. Your MCP endpoint is `https://YOUR-RAILWAY-DOMAIN/mcp`.
 
 ## Connect Meta Muse
