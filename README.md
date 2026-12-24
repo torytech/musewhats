@@ -5,7 +5,7 @@ MuseWhats is a self-hostable remote MCP server that lets Meta Muse or another co
 ## What changed in 0.2.0
 
 - Remote MCP over Streamable HTTP at `/mcp`, suitable for a cloud-hosted Muse custom connector.
-- Bearer-token authentication using `MUSEWHATS_API_KEY`.
+- Dual authentication on `/mcp`: an Auth0 OAuth access token (with `whatsapp:read` / `whatsapp:write` scopes), or `MUSEWHATS_API_KEY` as a bearer token. The API key grants full read/write access to every tool, so treat it like a password and use a random secret of at least 32 characters.
 - Persistent WhatsApp Web session storage under `/data/.wwebjs_auth`.
 - `/health` endpoint for deployment health checks.
 - Existing read/search/list and send/reply tools retained.
