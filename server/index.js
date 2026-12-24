@@ -10,6 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { maskId, logOp, withTimeout, createMutex } from './ops.js';
 
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
@@ -135,45 +136,223 @@ initializeWhatsApp();
 
 const out = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const needReady = () => { if (!ready) throw new Error('WhatsApp is not connected yet. Check server logs for the QR code, then link this device in WhatsApp.'); };
+
+// WhatsApp Web operations can hang indefinitely when an in-page promise never
+// resolves (observed: send/list hanging until the Puppeteer protocolTimeout,
+// with zero app logs, while status/auth stayed healthy and container CPU/RAM
+// were idle). So: log every operation step, fail the caller fast after 60s
+// naming the step, and serialize the underlying work through a mutex so a
+// timed-out-but-still-running evaluate cannot overlap the next operation.
+const OP_TIMEOUT_MS = 60000;
+const waMutex = createMutex();
+
+function runWaOp(name, meta, fn) {
+  const queuedAt = Date.now();
+  logOp('start', { op: name, ...meta, queued: waMutex.queued });
+  const underlying = waMutex.run(async () => {
+    const startedAt = Date.now();
+    const step = (stepName, extra = {}) =>
+      logOp('step', { op: name, step: stepName, elapsedMs: Date.now() - startedAt, ...meta, ...extra });
+    step('acquired', { queueWaitMs: startedAt - queuedAt });
+    try {
+      const result = await fn(step);
+      logOp('ok', { op: name, durationMs: Date.now() - startedAt, ...meta });
+      return result;
+    } catch (err) {
+      logOp('error', { op: name, durationMs: Date.now() - startedAt, error: err?.message || String(err), ...meta });
+      throw err;
+    }
+  });
+  return withTimeout(underlying, OP_TIMEOUT_MS, name).catch(err => {
+    if (err?.name === 'OpTimeoutError') {
+      logOp('timeout', { op: name, timeoutMs: OP_TIMEOUT_MS, note: 'caller failed fast; underlying work may still be running and holds the mutex until it settles', ...meta });
+    }
+    throw err;
+  });
+}
+
+// After an uncertain send (evaluate timed out or returned nothing), check the
+// chat's recent messages for our exact body sent at/after startSec before
+// claiming success or failure. Never resend blindly: that risks duplicates.
+async function verifySent(step, chatId, message, startSec) {
+  try {
+    step('verify-start', { chat: maskId(chatId) });
+    const chat = await withTimeout(client.getChatById(chatId), 15000, 'verify:getChatById');
+    if (!chat) return null;
+    const msgs = await withTimeout(chat.fetchMessages({ limit: 20 }), 15000, 'verify:fetchMessages');
+    const found = msgs.find(m => m.fromMe && m.body === message && (m.timestamp || 0) >= startSec - 5);
+    step('verify-done', { found: Boolean(found) });
+    return found || null;
+  } catch (err) {
+    step('verify-error', { error: err?.message || String(err) });
+    return null;
+  }
+}
+
+async function sendWhatsAppMessage(step, chatId, message) {
+  const startSec = Math.floor(Date.now() / 1000);
+  const isGroup = String(chatId).endsWith('@g.us');
+  let resolvedId = String(chatId);
+
+  // Resolve the number first. With WhatsApp Web's @lid migration, sending to a
+  // raw <number>@c.us can stall/fail lookup; getNumberId returns the current
+  // serialized id (@lid or @c.us) for a registered number.
+  if (!isGroup) {
+    const digits = String(chatId).replace(/\D/g, '');
+    step('getNumberId', { chat: maskId(chatId) });
+    const numberId = await withTimeout(client.getNumberId(digits), 20000, 'send:getNumberId');
+    if (!numberId) throw new Error(`Number ${maskId(digits)} is not registered on WhatsApp`);
+    resolvedId = numberId._serialized || String(numberId);
+    step('resolved', { chat: maskId(chatId), resolved: maskId(resolvedId) });
+  }
+
+  // Preferred path: in-page WWebJS helper with waitUntilMsgSent, which is the
+  // reported workaround for @lid send lookup stalls. Falls back to
+  // client.sendMessage when the helper is unavailable.
+  let sent = null;
+  let sendError = null;
+  try {
+    step('wwebjs-send', { resolved: maskId(resolvedId) });
+    const result = await withTimeout(
+      client.pupPage.evaluate(async (id, body) => {
+        if (!window.WWebJS || typeof window.WWebJS.sendMessage !== 'function') {
+          return { available: false };
+        }
+        const chat = await window.WWebJS.getChat(id, { getAsModel: false });
+        const msg = await window.WWebJS.sendMessage(chat, body, { waitUntilMsgSent: true });
+        return {
+          available: true,
+          messageId: msg?.id?._serialized || msg?.id || null,
+          timestamp: msg?.t || msg?.timestamp || null
+        };
+      }, resolvedId, message),
+      45000, 'send:wwebjs');
+    if (result?.available) {
+      sent = result;
+      step('wwebjs-send-done', { hasMessageId: Boolean(result.messageId) });
+    } else {
+      step('wwebjs-unavailable', {});
+    }
+  } catch (err) {
+    sendError = err;
+    step('wwebjs-send-error', { error: err?.message || String(err) });
+  }
+
+  if (!sent) {
+    if (sendError) {
+      // The in-page send may still have delivered; verify before any retry.
+      const found = await verifySent(step, resolvedId, message, startSec);
+      if (found) return { sent: true, verified: true, messageId: found.id._serialized, chatId: resolvedId, timestamp: found.timestamp };
+      throw new Error(`Send outcome uncertain (${sendError.message}); message not found in recent chat history. Do not resend without checking WhatsApp first.`);
+    }
+    step('client-sendMessage', { resolved: maskId(resolvedId) });
+    const msg = await withTimeout(client.sendMessage(resolvedId, message), 45000, 'send:clientSendMessage')
+      .catch(async err => {
+        const found = await verifySent(step, resolvedId, message, startSec);
+        if (found) return found;
+        throw new Error(`Send outcome uncertain (${err.message}); message not found in recent chat history. Do not resend without checking WhatsApp first.`);
+      });
+    sent = { messageId: msg?.id?._serialized || null, timestamp: msg?.timestamp || null };
+  }
+
+  if (!sent.messageId) {
+    const found = await verifySent(step, resolvedId, message, startSec);
+    if (found) return { sent: true, verified: true, messageId: found.id._serialized, chatId: resolvedId, timestamp: found.timestamp };
+    throw new Error('Send returned no message id and the message was not found in recent chat history. Outcome uncertain; check WhatsApp before resending.');
+  }
+  return { sent: true, messageId: sent.messageId, chatId: resolvedId, timestamp: sent.timestamp };
+}
+
+// Read-only diagnostics that can never hang: each probe has its own 10-15s
+// timeout and reports its own error. Deliberately bypasses the operation
+// mutex so it can inspect the page while another operation is hung.
+async function whatsappDiagnostics() {
+  const probe = async (name, ms, fn) => {
+    const startedAt = Date.now();
+    try {
+      const value = await withTimeout(fn, ms, `diagnostics:${name}`);
+      return { ok: true, value, durationMs: Date.now() - startedAt };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), timedOut: err?.name === 'OpTimeoutError', durationMs: Date.now() - startedAt };
+    }
+  };
+  let pageUrl = null;
+  try { pageUrl = client?.pupPage?.url() || null; } catch { /* diagnostics only */ }
+  const [state, page] = await Promise.all([
+    probe('getState', 10000, () => client.getState()),
+    probe('page', 15000, () => client.pupPage.evaluate(() => ({
+      hasWWebJS: Boolean(window.WWebJS),
+      hasWWebJSSendMessage: typeof window.WWebJS?.sendMessage === 'function',
+      hasStore: Boolean(window.Store),
+      href: location.href
+    })))
+  ]);
+  return {
+    ready,
+    connected: ready,
+    lastError,
+    initAttempt,
+    qrPending: Boolean(latestQr),
+    queuedOperations: waMutex.queued,
+    pageUrl,
+    state,
+    page
+  };
+}
+
 function createMcpServer() {
   const server = new McpServer({ name: 'musewhats-remote', version: '0.2.0' });
   server.tool('whatsapp_status', 'Check whether the personal WhatsApp session is connected.', {}, async () => out({ connected: ready, lastError, initAttempt }));
-  server.tool('whatsapp_list_chats', 'List recent WhatsApp chats with names, IDs and unread counts.', { limit: z.number().int().min(1).max(100).default(20) }, async ({ limit }) => {
-    needReady(); const chats = await client.getChats();
-    return out(chats.slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, isGroup: c.isGroup, unreadCount: c.unreadCount, timestamp: c.timestamp, archived: c.archived })));
-  });
-  server.tool('whatsapp_get_messages', 'Read messages currently available in a WhatsApp chat. WhatsApp Web does not expose a complete cloud archive.', { chatId: z.string(), limit: z.number().int().min(1).max(100).default(30) }, async ({ chatId, limit }) => {
-    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
-    const msgs = await chat.fetchMessages({ limit });
-    return out(msgs.map(m => ({ id: m.id._serialized, from: m.from, to: m.to, author: m.author, body: m.body, type: m.type, timestamp: m.timestamp, fromMe: m.fromMe, hasMedia: m.hasMedia, quotedMessageId: m.hasQuotedMsg ? 'available' : null })));
-  });
-  server.tool('whatsapp_search_messages', 'Search text in the recent messages currently available in loaded chats. This is not a full account archive search.', { query: z.string().min(1), chatLimit: z.number().int().min(1).max(50).default(20), messagesPerChat: z.number().int().min(1).max(100).default(40) }, async ({ query, chatLimit, messagesPerChat }) => {
-    needReady(); const chats = (await client.getChats()).slice(0, chatLimit); const hits = [];
-    for (const chat of chats) { const msgs = await chat.fetchMessages({ limit: messagesPerChat }); for (const m of msgs) if ((m.body || '').toLowerCase().includes(query.toLowerCase())) hits.push({ chatId: chat.id._serialized, chatName: chat.name, id: m.id._serialized, body: m.body, timestamp: m.timestamp, fromMe: m.fromMe }); }
-    return out(hits.slice(0, 100));
-  });
-  server.tool('whatsapp_list_contacts', 'List saved WhatsApp contacts visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) => {
-    needReady(); const contacts = await client.getContacts();
-    return out(contacts.filter(c => c.isMyContact).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, pushname: c.pushname, number: c.number, isBusiness: c.isBusiness })));
-  });
-  server.tool('whatsapp_list_groups', 'List WhatsApp groups visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) => {
-    needReady(); const chats = await client.getChats();
-    return out(chats.filter(c => c.isGroup).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, unreadCount: c.unreadCount, participantCount: c.participants?.length ?? null })));
-  });
-  server.tool('whatsapp_send_message', 'Send a text message. Use only after the user explicitly approves the exact recipient and exact message text.', { chatId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, message }) => {
-    needReady();
-    // Send directly by chat ID; loading the chat first (getChatById) is an extra
-    // WhatsApp Web round-trip that can stall and is not needed to send.
-    const sent = await client.sendMessage(chatId, message);
-    return out({ sent: true, messageId: sent.id._serialized, chatId, body: sent.body, timestamp: sent.timestamp });
-  });
-  server.tool('whatsapp_reply_message', 'Reply to a specific message. Use only after the user explicitly approves the exact recipient and exact reply text.', { chatId: z.string(), messageId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, messageId, message }) => {
-    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
-    const msgs = await chat.fetchMessages({ limit: 100 }); const target = msgs.find(m => m.id._serialized === messageId);
-    if (!target) throw new Error('Target message not found in currently available messages');
-    const sent = await target.reply(message);
-    return out({ sent: true, messageId: sent.id._serialized, inReplyTo: messageId, chatId, body: sent.body });
-  });
+  server.tool('whatsapp_diagnostics', 'Read-only diagnostics for a hung WhatsApp session: client state, page URL, in-page WWebJS helper availability. Each probe times out individually so this never hangs.', {}, async () => out(await whatsappDiagnostics()));
+  server.tool('whatsapp_list_chats', 'List recent WhatsApp chats with names, IDs and unread counts.', { limit: z.number().int().min(1).max(100).default(20) }, async ({ limit }) =>
+    runWaOp('whatsapp_list_chats', { limit }, async step => {
+      needReady(); step('getChats');
+      const chats = await client.getChats();
+      return out(chats.slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, isGroup: c.isGroup, unreadCount: c.unreadCount, timestamp: c.timestamp, archived: c.archived })));
+    }));
+  server.tool('whatsapp_get_messages', 'Read messages currently available in a WhatsApp chat. WhatsApp Web does not expose a complete cloud archive.', { chatId: z.string(), limit: z.number().int().min(1).max(100).default(30) }, async ({ chatId, limit }) =>
+    runWaOp('whatsapp_get_messages', { chat: maskId(chatId), limit }, async step => {
+      needReady(); step('getChatById');
+      const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
+      step('fetchMessages');
+      const msgs = await chat.fetchMessages({ limit });
+      return out(msgs.map(m => ({ id: m.id._serialized, from: m.from, to: m.to, author: m.author, body: m.body, type: m.type, timestamp: m.timestamp, fromMe: m.fromMe, hasMedia: m.hasMedia, quotedMessageId: m.hasQuotedMsg ? 'available' : null })));
+    }));
+  server.tool('whatsapp_search_messages', 'Search text in the recent messages currently available in loaded chats. This is not a full account archive search.', { query: z.string().min(1), chatLimit: z.number().int().min(1).max(50).default(20), messagesPerChat: z.number().int().min(1).max(100).default(40) }, async ({ query, chatLimit, messagesPerChat }) =>
+    runWaOp('whatsapp_search_messages', { chatLimit, messagesPerChat }, async step => {
+      needReady(); step('getChats');
+      const chats = (await client.getChats()).slice(0, chatLimit); const hits = [];
+      for (const chat of chats) { const msgs = await chat.fetchMessages({ limit: messagesPerChat }); for (const m of msgs) if ((m.body || '').toLowerCase().includes(query.toLowerCase())) hits.push({ chatId: chat.id._serialized, chatName: chat.name, id: m.id._serialized, body: m.body, timestamp: m.timestamp, fromMe: m.fromMe }); }
+      return out(hits.slice(0, 100));
+    }));
+  server.tool('whatsapp_list_contacts', 'List saved WhatsApp contacts visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) =>
+    runWaOp('whatsapp_list_contacts', { limit }, async step => {
+      needReady(); step('getContacts');
+      const contacts = await client.getContacts();
+      return out(contacts.filter(c => c.isMyContact).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, pushname: c.pushname, number: c.number, isBusiness: c.isBusiness })));
+    }));
+  server.tool('whatsapp_list_groups', 'List WhatsApp groups visible to the linked client.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) =>
+    runWaOp('whatsapp_list_groups', { limit }, async step => {
+      needReady(); step('getChats');
+      const chats = await client.getChats();
+      return out(chats.filter(c => c.isGroup).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, unreadCount: c.unreadCount, participantCount: c.participants?.length ?? null })));
+    }));
+  server.tool('whatsapp_send_message', 'Send a text message. Use only after the user explicitly approves the exact recipient and exact message text.', { chatId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, message }) =>
+    runWaOp('whatsapp_send_message', { chat: maskId(chatId), messageLength: message.length }, async step => {
+      needReady();
+      return out(await sendWhatsAppMessage(step, chatId, message));
+    }));
+  server.tool('whatsapp_reply_message', 'Reply to a specific message. Use only after the user explicitly approves the exact recipient and exact reply text.', { chatId: z.string(), messageId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, messageId, message }) =>
+    runWaOp('whatsapp_reply_message', { chat: maskId(chatId), messageLength: message.length }, async step => {
+      needReady(); step('getChatById');
+      const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
+      step('fetchMessages');
+      const msgs = await chat.fetchMessages({ limit: 100 }); const target = msgs.find(m => m.id._serialized === messageId);
+      if (!target) throw new Error('Target message not found in currently available messages');
+      step('reply');
+      const sent = await target.reply(message);
+      return out({ sent: true, messageId: sent.id._serialized, inReplyTo: messageId, chatId, body: sent.body });
+    }));
   return server;
 }
 

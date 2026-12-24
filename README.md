@@ -37,6 +37,7 @@ After connecting, ask Muse to list the available tools, then test with `whatsapp
 ## Tools
 
 - `whatsapp_status`
+- `whatsapp_diagnostics` (read-only; per-probe timeouts, never hangs)
 - `whatsapp_list_chats`
 - `whatsapp_get_messages`
 - `whatsapp_search_messages`
@@ -46,6 +47,8 @@ After connecting, ask Muse to list the available tools, then test with `whatsapp
 - `whatsapp_reply_message`
 
 Sending and replying must happen only after you approve the exact recipient and exact message text. The server itself does not infer consent from a vague request.
+
+WhatsApp operations are serialized, logged step-by-step (numbers masked, bodies never logged), and fail fast after 60 seconds naming the hung step instead of hanging until the Puppeteer protocol timeout. If a send outcome is uncertain, the server verifies against recent chat history before reporting, and says so explicitly rather than claiming success or failure. When operations hang while status shows connected, run `whatsapp_diagnostics` first and check the `[MuseWhats][op]` log lines.
 
 ## Important limitations and risks
 
