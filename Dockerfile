@@ -10,9 +10,13 @@ FROM ghcr.io/puppeteer/puppeteer:24.38.0
 # Railway mounts the session volume at /data root-owned, and the app must
 # write the WhatsApp session there; the image default user (pptruser)
 # cannot. Run as root (the app already launches Chrome with --no-sandbox).
-# Chrome itself stays in the image cache at /home/pptruser/.cache/puppeteer
-# (PUPPETEER_CACHE_DIR is set by the base image and readable by root).
 USER root
+
+# Chrome bundled in the image lives in pptruser's cache. Running as root
+# changes HOME to /root, so Puppeteer otherwise looks in
+# /root/.cache/puppeteer and fails with "Could not find Chrome ...
+# cache path is incorrectly configured". Pin the cache dir explicitly.
+ENV PUPPETEER_CACHE_DIR=/home/pptruser/.cache/puppeteer
 
 # Use the Chrome bundled in the image; do not download another browser
 # during npm install, and do not point at /usr/bin/chromium (does not exist
