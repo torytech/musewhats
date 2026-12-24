@@ -39,35 +39,94 @@ for (const file of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
 
 
 
-const client = new Client({
-  authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: authPath }),
-  authTimeoutMs: 60000,
-  puppeteer: {
-    headless: true,
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-  },
-  takeoverOnConflict: false,
-  restartOnAuthFail: true
-});
+// Opt-in session reset: set RESET_WWEBJS_SESSION=true for one deploy to clear a stale or
+// corrupt LocalAuth session on the volume, then unset it. The next start prints a fresh QR
+// code to re-pair. Never leave it set, or every restart wipes the session.
+if (process.env.RESET_WWEBJS_SESSION === 'true') {
+  console.error('[MuseWhats] RESET_WWEBJS_SESSION=true: clearing stored WhatsApp session. Unset this variable after re-pairing.');
+  fs.rmSync(authPath, { recursive: true, force: true });
+}
+
+let client;
 let ready = false;
 let lastError = null;
-client.on('qr', qr => {
-  console.error('\n[MuseWhats] Scan this QR with WhatsApp > Linked devices > Link a device:');
-  qrcode.generate(qr, { small: true });
-});
-client.on('authenticated', () => console.error('[MuseWhats] WhatsApp authenticated.'));
-client.on('ready', () => { ready = true; lastError = null; console.error('[MuseWhats] WhatsApp session ready.'); });
-client.on('auth_failure', msg => { ready = false; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
-client.on('disconnected', reason => { ready = false; console.error('[MuseWhats] Disconnected:', reason); });
-// Startup sometimes stalls before the QR code appears. Exit so the restart policy tries again.
-client.initialize().catch(err => { console.error('[MuseWhats] Initialization error:', err); process.exit(1); });
+let initInProgress = false;
+let retryTimer = null;
+let initAttempt = 0;
+
+function createClient() {
+  const c = new Client({
+    authStrategy: new LocalAuth({ clientId: 'musewhats-personal', dataPath: authPath }),
+    // WhatsApp Web can take well over a minute to reach the state inject() waits for,
+    // especially on a cold container. The old 60s value timed out and crash-looped.
+    authTimeoutMs: 180000,
+    puppeteer: {
+      headless: true,
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+    },
+    takeoverOnConflict: false,
+    restartOnAuthFail: true
+  });
+  c.on('qr', qr => {
+    console.error('\n[MuseWhats] Scan this QR with WhatsApp > Linked devices > Link a device:');
+    qrcode.generate(qr, { small: true });
+  });
+  c.on('authenticated', () => console.error('[MuseWhats] WhatsApp authenticated.'));
+  c.on('ready', () => { ready = true; lastError = null; initAttempt = 0; console.error('[MuseWhats] WhatsApp session ready.'); });
+  c.on('auth_failure', msg => { ready = false; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
+  c.on('disconnected', reason => {
+    ready = false;
+    console.error('[MuseWhats] Disconnected:', reason);
+    if (c === client && !initInProgress) scheduleRetry();
+  });
+  return c;
+}
+
+function scheduleRetry() {
+  if (retryTimer || ready) return;
+  initAttempt += 1;
+  const delayMs = Math.min(30000 * 2 ** (initAttempt - 1), 300000);
+  console.error(`[MuseWhats] Retrying WhatsApp initialization in ${Math.round(delayMs / 1000)}s (attempt ${initAttempt}). MCP endpoint stays up in a degraded state.`);
+  retryTimer = setTimeout(() => { retryTimer = null; initializeWhatsApp(); }, delayMs);
+  retryTimer.unref?.();
+}
+
+// A failed WhatsApp startup must not take the process down: exiting here made Railway
+// restart-loop until its retry limit, taking the MCP endpoint and /health with it.
+// Log diagnostics, tear the browser down, and retry in-process with backoff instead.
+async function initializeWhatsApp() {
+  if (initInProgress || ready) return;
+  initInProgress = true;
+  let current;
+  try {
+    if (client) await client.destroy().catch(() => {});
+    current = createClient();
+    client = current;
+    await current.initialize();
+  } catch (err) {
+    ready = false;
+    lastError = err?.message || String(err);
+    console.error('[MuseWhats] Initialization error:', err);
+    try {
+      const pageUrl = current?.pupPage?.url();
+      if (pageUrl) console.error('[MuseWhats] WhatsApp page URL at failure:', pageUrl);
+    } catch { /* diagnostics only */ }
+    if (current) await current.destroy().catch(() => {});
+    initInProgress = false;
+    scheduleRetry();
+    return;
+  }
+  initInProgress = false;
+}
+
+initializeWhatsApp();
 
 const out = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const needReady = () => { if (!ready) throw new Error('WhatsApp is not connected yet. Check server logs for the QR code, then link this device in WhatsApp.'); };
 function createMcpServer() {
   const server = new McpServer({ name: 'musewhats-remote', version: '0.2.0' });
-  server.tool('whatsapp_status', 'Check whether the personal WhatsApp session is connected.', {}, async () => out({ connected: ready, lastError }));
+  server.tool('whatsapp_status', 'Check whether the personal WhatsApp session is connected.', {}, async () => out({ connected: ready, lastError, initAttempt }));
   server.tool('whatsapp_list_chats', 'List recent WhatsApp chats with names, IDs and unread counts.', { limit: z.number().int().min(1).max(100).default(20) }, async ({ limit }) => {
     needReady(); const chats = await client.getChats();
     return out(chats.slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, isGroup: c.isGroup, unreadCount: c.unreadCount, timestamp: c.timestamp, archived: c.archived })));
