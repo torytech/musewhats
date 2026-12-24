@@ -65,6 +65,10 @@ function createClient() {
     authTimeoutMs: 180000,
     puppeteer: {
       headless: true,
+      // WhatsApp Web operations (e.g. sending) can run long on a small container;
+      // Puppeteer's default protocol timeout killed sends with
+      // "Runtime.callFunctionOn timed out" after ~3 minutes.
+      protocolTimeout: 300000,
       executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
     },
@@ -157,8 +161,10 @@ function createMcpServer() {
     return out(chats.filter(c => c.isGroup).slice(0, limit).map(c => ({ id: c.id._serialized, name: c.name, unreadCount: c.unreadCount, participantCount: c.participants?.length ?? null })));
   });
   server.tool('whatsapp_send_message', 'Send a text message. Use only after the user explicitly approves the exact recipient and exact message text.', { chatId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, message }) => {
-    needReady(); const chat = await client.getChatById(chatId); if (!chat) throw new Error('Chat not found');
-    const sent = await chat.sendMessage(message);
+    needReady();
+    // Send directly by chat ID; loading the chat first (getChatById) is an extra
+    // WhatsApp Web round-trip that can stall and is not needed to send.
+    const sent = await client.sendMessage(chatId, message);
     return out({ sent: true, messageId: sent.id._serialized, chatId, body: sent.body, timestamp: sent.timestamp });
   });
   server.tool('whatsapp_reply_message', 'Reply to a specific message. Use only after the user explicitly approves the exact recipient and exact reply text.', { chatId: z.string(), messageId: z.string(), message: z.string().min(1).max(4096) }, async ({ chatId, messageId, message }) => {
