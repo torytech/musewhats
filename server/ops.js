@@ -1,10 +1,9 @@
 // Helpers for WhatsApp operations: structured logging, fail-fast timeouts and
-// serialization. WhatsApp Web page evaluates can hang indefinitely (the promise
-// inside the page never resolves), which previously surfaced only as a
-// Puppeteer protocolTimeout minutes later with no app-side log lines at all.
+// serialization. Socket operations can stall on a bad connection, so callers
+// fail fast with a labelled error instead of hanging with no app-side logs.
 
 // Mask a chat/number id for logs: keep only the last 4 digits and the domain
-// suffix (@c.us, @lid, @g.us). Never log full numbers or message bodies.
+// suffix (@c.us, @s.whatsapp.net, @lid, @g.us). Never log full numbers or bodies.
 export function maskId(id) {
   const s = String(id ?? '');
   const at = s.indexOf('@');
@@ -50,8 +49,7 @@ export function withTimeout(promiseOrFn, ms, label) {
 
 // Simple FIFO mutex: functions passed to run() execute one at a time, in
 // order, even if an earlier caller has already timed out waiting for its
-// result. This prevents overlapping WhatsApp Web evaluates from piling onto
-// an already-hung page.
+// result. This prevents overlapping socket operations from piling up.
 export function createMutex() {
   let tail = Promise.resolve();
   let queued = 0;
