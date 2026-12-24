@@ -70,7 +70,11 @@ function createClient() {
       // Puppeteer's default protocol timeout killed sends with
       // "Runtime.callFunctionOn timed out" after ~3 minutes.
       protocolTimeout: 300000,
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      // Ignore a stale executable path (e.g. /usr/bin/chromium from the old
+      // Debian image) so Puppeteer falls back to its bundled Chrome.
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)
+        ? process.env.PUPPETEER_EXECUTABLE_PATH
+        : undefined,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
     },
     takeoverOnConflict: false,
@@ -83,7 +87,13 @@ function createClient() {
     qrcode.generate(qr, { small: true });
   });
   c.on('authenticated', () => { latestQr = null; latestQrAt = null; console.error('[MuseWhats] WhatsApp authenticated.'); });
-  c.on('ready', () => { ready = true; latestQr = null; latestQrAt = null; lastError = null; initAttempt = 0; console.error('[MuseWhats] WhatsApp session ready.'); });
+  c.on('ready', () => {
+    ready = true; latestQr = null; latestQrAt = null; lastError = null; initAttempt = 0;
+    console.error('[MuseWhats] WhatsApp session ready.');
+    c.pupBrowser?.version()
+      .then(v => console.error('[MuseWhats] Browser version:', v))
+      .catch(() => { /* diagnostics only */ });
+  });
   c.on('auth_failure', msg => { ready = false; latestQr = null; latestQrAt = null; lastError = String(msg); console.error('[MuseWhats] Authentication failed:', msg); });
   c.on('disconnected', reason => {
     ready = false;
@@ -278,8 +288,9 @@ async function whatsappDiagnostics() {
   };
   let pageUrl = null;
   try { pageUrl = client?.pupPage?.url() || null; } catch { /* diagnostics only */ }
-  const [state, page] = await Promise.all([
+  const [state, browserVersion, page] = await Promise.all([
     probe('getState', 10000, () => client.getState()),
+    probe('browserVersion', 10000, () => client.pupBrowser.version()),
     probe('page', 15000, () => client.pupPage.evaluate(() => ({
       hasWWebJS: Boolean(window.WWebJS),
       hasWWebJSSendMessage: typeof window.WWebJS?.sendMessage === 'function',
@@ -295,6 +306,7 @@ async function whatsappDiagnostics() {
     qrPending: Boolean(latestQr),
     queuedOperations: waMutex.queued,
     pageUrl,
+    browserVersion,
     state,
     page
   };
