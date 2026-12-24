@@ -107,6 +107,7 @@ After connecting, ask Muse to list the available tools, then test with `whatsapp
 - `whatsapp_reply_message`
 - `whatsapp_post_status` (text, image or video status; media by https URL or base64)
 - `whatsapp_list_status`
+- `whatsapp_delete_status`
 
 
 

@@ -502,6 +502,14 @@ function createMcpServer() {
         .map(m => ({ id: m.id, poster: m.pushName || null, author: m.author, caption: m.body, type: m.type, hasMedia: m.hasMedia, timestamp: m.timestamp, fromMe: m.fromMe }));
       return out(msgs);
     }));
+  server.tool('whatsapp_delete_status', 'Delete one of your own WhatsApp Status posts by messageId (from whatsapp_post_status or whatsapp_list_status). Use only after the user explicitly approves deleting that status.', { messageId: z.string().min(1) }, async ({ messageId }) =>
+    runWaOp('whatsapp_delete_status', {}, async step => {
+      needReady(); step('deleteStatus');
+      const own = sock?.user?.id ? normalizeJid(sock.user.id) : null;
+      const key = { remoteJid: 'status@broadcast', fromMe: true, id: messageId, participant: own };
+      await withTimeout(sock.sendMessage('status@broadcast', { delete: key }), 30000, 'deleteStatus:sendMessage');
+      return out({ deleted: true, messageId });
+    }));
   return server;
 }
 
