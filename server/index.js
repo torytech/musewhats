@@ -510,6 +510,21 @@ function createMcpServer() {
       await withTimeout(sock.sendMessage('status@broadcast', { delete: key }), 30000, 'deleteStatus:sendMessage');
       return out({ deleted: true, messageId });
     }));
+  server.tool('whatsapp_save_contact', 'Save a contact name in WhatsApp (syncs to the phone) for a number/chat id. Use only with a name the person gave or the user approved.', { chatId: z.string(), name: z.string().min(1).max(100) }, async ({ chatId, name }) =>
+    runWaOp('whatsapp_save_contact', { chat: maskId(chatId) }, async step => {
+      needReady(); step('saveContact');
+      const jid = normalizeJid(chatId);
+      if (!jid.endsWith('@s.whatsapp.net')) throw new Error('Contact saving needs a phone-number chat id (@s.whatsapp.net), not a group or privacy id');
+      const parts = name.trim().split(/\s+/);
+      await withTimeout(sock.addOrEditContact(jid, {
+        fullName: name.trim(),
+        firstName: parts[0],
+        saveOnPrimaryAddressbook: true
+      }), 30000, 'saveContact:addOrEditContact');
+      store.upsertContacts([{ id: jid, name: name.trim() }]);
+      scheduleStoreSave();
+      return out({ saved: true, chatId: jid, name: name.trim() });
+    }));
   return server;
 }
 

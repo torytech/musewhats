@@ -59,23 +59,20 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 </section>
 
 <section class="step" id="step3">
-<h2><span class="num">3</span>Make your private key, then deploy</h2>
-<p>This key protects your WhatsApp. The page has already made a strong one for you, on your own device. It is not sent anywhere. When you press Deploy below, the key is carried into Railway for you, so you do not type anything.</p>
-<button class="btn alt" id="genKey" type="button">Generate my private key</button>
-<input type="text" id="apiKey" placeholder="Your private key will appear here" readonly>
+<h2><span class="num">3</span>Deploy MuseWhats</h2>
+<p>Press the Deploy button below. Railway will open the official MuseWhats template with everything already set up: the server, the storage, the public link, and a private key generated for you automatically. You do not type any settings.</p>
 <button class="btn alt" id="copyKey" type="button">Copy key</button>
-<p>Save this key somewhere safe, like your notes app. You will paste it twice: once in Railway now, and once in Muse in Step 5.</p>
-<p>Now press Deploy. Railway will open and ask for the key:</p>
+<p>If Railway asks you to sign in, sign in with the account from Step 2, then press Deploy again.</p>
 <a class="btn" id="deployBtn" href="#" target="_blank" rel="noopener">Deploy MuseWhats on Railway</a>
 <ul>
-<li>Railway opens with your key and settings already filled in.</li>
-<li>Just press <b>Deploy</b> in Railway and wait until it says the deployment is active.</li>
+<li>Railway opens the MuseWhats template page. Press <b>Deploy Now</b>, then <b>Deploy</b> to confirm.</li>
+<li>Wait until Railway says the deployment is active. This can take a few minutes.</li>
 <li>Then come back to this page. It will remember where you stopped.</li>
 </ul>
-<p><b>Two important settings after it deploys</b> (do not skip these). Tick each one as you finish it:</p>
+<p><b>After it deploys, collect two things from Railway.</b> Tick each one as you finish it:</p>
 <label class="check"><input type="checkbox" id="chkDeploy"><span><b>Deployed:</b> Railway says my deployment is active.</span></label>
-<label class="check"><input type="checkbox" id="chkVolume"><span><b>Storage added:</b> in my service, <b>Settings → Volumes → Add Volume</b>, mount path <code>/data</code>, saved. Without this, my WhatsApp connection can be wiped when Railway restarts.</span></label>
-<label class="check"><input type="checkbox" id="chkDomain"><span><b>Link generated:</b> <b>Settings → Networking → Generate Domain</b>. Railway gave me a link like <code>https://something.up.railway.app</code>.</span></label>
+<label class="check"><input type="checkbox" id="chkVolume"><span><b>Link copied:</b> in my Railway service, I copied my public link, like <code>https://something.up.railway.app</code> (shown at the top of the service, or in <b>Settings → Networking</b>).</span></label>
+<label class="check"><input type="checkbox" id="chkDomain"><span><b>Private key copied:</b> in my Railway service, <b>Variables</b> tab, I copied the value of <code>MUSEWHATS_API_KEY</code>. It was generated for me automatically. I will paste it in Step 4. I will never share it.</span></label>
 <button class="btn" data-done="3" type="button">All three done, continue</button>
 </section>
 
@@ -113,15 +110,11 @@ function genKey(){const b=new Uint8Array(32);crypto.getRandomValues(b);return [.
 let savedKey=store.get('key','');
 if(!savedKey){savedKey=genKey();store.set('key',savedKey);}
 $('apiKey').value=savedKey;$('apiKey2').value=savedKey;
-function deployUrl(){return 'https://railway.com/new/template?template='+encodeURIComponent('https://github.com/torytech/musewhats')
- +'&envs='+encodeURIComponent('MUSEWHATS_API_KEY,WHATSAPP_DATA_PATH')
- +'&MUSEWHATS_API_KEYDesc='+encodeURIComponent('Already filled in for you by the MuseWhats setup page. Do not change it.')
- +'&MUSEWHATS_API_KEYDefault='+encodeURIComponent(key())
+function deployUrl(){return 'https://railway.com/deploy/musewhats';}
  +'&WHATSAPP_DATA_PATHDesc='+encodeURIComponent('Already filled in: /data')
  +'&WHATSAPP_DATA_PATHDefault='+encodeURIComponent('/data');}
 function refreshDeploy(){$('deployBtn').href=deployUrl();}
 $('genKey').textContent='Make a new key instead';
-$('genKey').onclick=()=>{savedKey=genKey();store.set('key',savedKey);$('apiKey').value=savedKey;$('apiKey2').value=savedKey;refreshDeploy();update();};
 async function copyText(t,btn){try{await navigator.clipboard.writeText(t);const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1500);}catch(e){}}
 $('copyKey').onclick=e=>copyText($('apiKey').value,e.target);
 function cleanDomain(){let d=$('domain').value.trim().replace(/\/+$/,'');if(d&&!/^https?:\/\//i.test(d))d='https://'+d;return d;}
@@ -157,7 +150,7 @@ document.querySelectorAll('[data-done]').forEach(btn=>{
  btn.onclick=()=>{
   const n=parseInt(btn.dataset.done);
   if(n===3&&!($('chkDeploy').checked&&$('chkVolume').checked&&$('chkDomain').checked)){
-   alert('Please tick all three boxes first: deployed, storage added, and link generated.');return;}
+   alert('Please tick all three boxes first: deployed, link copied, and private key copied.');return;}
   if(n===4&&!cleanDomain()){alert('Please paste your Railway link above first, then open the QR page and scan it.');return;}
   if(!doneSteps.includes(n))doneSteps.push(n);
   store.set('done',doneSteps);paint(true);

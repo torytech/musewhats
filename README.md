@@ -4,7 +4,7 @@
 
 It walks you through creating GitHub and Railway accounts, deploying your own copy, scanning the WhatsApp QR code, and connecting it to Muse, step by step.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https%3A%2F%2Fgithub.com%2Ftorytech%2Fmusewhats&envs=MUSEWHATS_API_KEY%2CWHATSAPP_DATA_PATH&MUSEWHATS_API_KEYDesc=Paste%20a%20random%20secret%20of%20at%20least%2032%20characters&WHATSAPP_DATA_PATHDesc=Type%20%2Fdata%20exactly&WHATSAPP_DATA_PATHDefault=%2Fdata)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/musewhats
 
 After deploying, add a Railway Volume mounted at `/data` and generate a public domain under Settings, Networking. Then open `https://YOUR-RAILWAY-DOMAIN/qr?key=<MUSEWHATS_API_KEY>` and scan it with WhatsApp, Linked devices.
 
@@ -108,6 +108,7 @@ After connecting, ask Muse to list the available tools, then test with `whatsapp
 - `whatsapp_post_status` (text, image or video status; media by https URL or base64)
 - `whatsapp_list_status`
 - `whatsapp_delete_status`
+- `whatsapp_save_contact`
 
 
 
