@@ -20,6 +20,14 @@ input[type=text]{width:100%;padding:12px;border-radius:10px;border:1px solid var
 code{background:var(--card2);padding:2px 7px;border-radius:6px;word-break:break-all}
 .out{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;word-break:break-all;line-height:1.6;display:none;margin-top:10px}
 label{font-size:14px;color:var(--muted)}
+
+.progress{position:sticky;top:0;background:var(--bg);padding:12px 0;z-index:5}
+.bar{height:8px;background:var(--card2);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--green2);transition:width .4s}
+.ptext{color:var(--muted);font-size:13px;margin-top:6px;text-align:center}
+.step{opacity:.55;transition:opacity .3s}.step.active{opacity:1;border-color:var(--green)}
+.step.complete{opacity:1}.step.complete h2 .num{background:var(--green2);color:#06281c}
+.check{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;line-height:1.5}
+.check input{width:20px;height:20px;margin-top:2px;accent-color:var(--green)}
 footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-height:1.6}
 .done{color:var(--green2);font-weight:600}
 </style>
@@ -31,25 +39,28 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 <p class="sub">Connect your own WhatsApp to your Muse, so Muse can read and reply to your messages for you. Follow the 5 steps in order. It takes about 10 minutes, and everything runs on <b>your own</b> accounts. Nobody else gets access to your WhatsApp.</p>
 </header>
 
+<div class="progress"><div class="bar"><i id="barFill"></i></div><div class="ptext" id="pText">Step 1 of 5</div></div>
 <div class="warn"><b>Please read first:</b> MuseWhats is an unofficial tool, not made by WhatsApp or Meta. WhatsApp can restrict accounts that automate too much, so reply like a human, not like a robot blasting messages. Railway may ask for a card or a small payment after its free trial. Your private key in Step 3 is like a password. Never share it.</div>
 
-<section class="step">
+<section class="step" id="step1">
 <h2><span class="num">1</span>Create your GitHub account</h2>
 <p>GitHub is where the MuseWhats code lives. If you already have a GitHub account, skip to Step 2.</p>
 <a class="btn" href="https://github.com/signup" target="_blank" rel="noopener">Create GitHub account</a>
 <p>Use an email you can open. GitHub will send you a code to confirm it. When you finish, come back to this page.</p>
+<button class="btn" data-done="1" type="button">I have created my GitHub account</button>
 </section>
 
-<section class="step">
+<section class="step" id="step2">
 <h2><span class="num">2</span>Create your Railway account</h2>
 <p>Railway is the small server that will run your MuseWhats day and night, even when your phone is off.</p>
 <a class="btn" href="https://railway.com/login" target="_blank" rel="noopener">Create Railway account</a>
 <p>Choose <b>Continue with GitHub</b> and sign in with the GitHub account from Step 1. That is the easiest way. Then come back here.</p>
+<button class="btn" data-done="2" type="button">I have created my Railway account</button>
 </section>
 
-<section class="step">
+<section class="step" id="step3">
 <h2><span class="num">3</span>Make your private key, then deploy</h2>
-<p>This key protects your WhatsApp. Press the button and this page will make a strong one for you. It is made on your own device and is not sent anywhere.</p>
+<p>This key protects your WhatsApp. The page has already made a strong one for you, on your own device. It is not sent anywhere. When you press Deploy below, the key is carried into Railway for you, so you do not type anything.</p>
 <button class="btn alt" id="genKey" type="button">Generate my private key</button>
 <input type="text" id="apiKey" placeholder="Your private key will appear here" readonly>
 <button class="btn alt" id="copyKey" type="button">Copy key</button>
@@ -57,18 +68,18 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 <p>Now press Deploy. Railway will open and ask for the key:</p>
 <a class="btn" id="deployBtn" href="#" target="_blank" rel="noopener">Deploy MuseWhats on Railway</a>
 <ul>
-<li>Paste your private key where Railway asks for <code>MUSEWHATS_API_KEY</code>.</li>
-<li>For <code>WHATSAPP_DATA_PATH</code>, type <code>/data</code> exactly.</li>
-<li>Press <b>Deploy</b> and wait until it says the deployment is active.</li>
+<li>Railway opens with your key and settings already filled in.</li>
+<li>Just press <b>Deploy</b> in Railway and wait until it says the deployment is active.</li>
+<li>Then come back to this page. It will remember where you stopped.</li>
 </ul>
-<p><b>Two important settings after it deploys</b> (do not skip these):</p>
-<ul>
-<li><b>Add storage:</b> open your service, go to <b>Settings → Volumes → Add Volume</b>, set the mount path to <code>/data</code>, and save. Without this, your WhatsApp connection can be wiped when Railway restarts.</li>
-<li><b>Get your link:</b> go to <b>Settings → Networking → Generate Domain</b>. Railway gives you a link like <code>https://something.up.railway.app</code>. Copy it for Step 4.</li>
-</ul>
+<p><b>Two important settings after it deploys</b> (do not skip these). Tick each one as you finish it:</p>
+<label class="check"><input type="checkbox" id="chkDeploy"><span><b>Deployed:</b> Railway says my deployment is active.</span></label>
+<label class="check"><input type="checkbox" id="chkVolume"><span><b>Storage added:</b> in my service, <b>Settings → Volumes → Add Volume</b>, mount path <code>/data</code>, saved. Without this, my WhatsApp connection can be wiped when Railway restarts.</span></label>
+<label class="check"><input type="checkbox" id="chkDomain"><span><b>Link generated:</b> <b>Settings → Networking → Generate Domain</b>. Railway gave me a link like <code>https://something.up.railway.app</code>.</span></label>
+<button class="btn" data-done="3" type="button">All three done, continue</button>
 </section>
 
-<section class="step">
+<section class="step" id="step4">
 <h2><span class="num">4</span>Connect your WhatsApp</h2>
 <label>Your Railway link from Step 3</label>
 <input type="text" id="domain" placeholder="https://something.up.railway.app">
@@ -77,9 +88,10 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 <button class="btn" id="qrBtn" type="button">Open my WhatsApp QR page</button>
 <div class="out" id="qrOut"></div>
 <p>On your phone, open WhatsApp → <b>Settings → Linked devices → Link a device</b>, then scan the QR code on that page. The QR refreshes by itself, so if it expires, just scan the new one. When it connects, the page will show your WhatsApp is linked.</p>
+<button class="btn" data-done="4" type="button">My WhatsApp is connected</button>
 </section>
 
-<section class="step">
+<section class="step" id="step5">
 <h2><span class="num">5</span>Connect it to your Muse</h2>
 <p>Your MCP link is:</p>
 <div class="out" id="mcpOut" style="display:block">Fill in Step 4 and your link will appear here.</div>
@@ -87,6 +99,7 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 <div class="out" id="claudeMsg" style="display:block">Set up a custom connector for me. Name: MuseWhats. Transport: remote Streamable HTTP. URL: YOUR-RAILWAY-LINK/mcp. Authentication: Bearer token, header Authorization: Bearer MY-PRIVATE-KEY. After connecting, list the tools and check whatsapp_status to confirm my WhatsApp is connected.</div>
 <button class="btn alt" id="copyMsg" type="button">Copy message for Muse</button>
 <p class="done">That is all. Your Muse can now see your WhatsApp chats and reply for you when you ask.</p>
+<button class="btn" data-done="5" type="button">My Muse is connected, finish</button>
 </section>
 
 <footer>MuseWhats is open source: <a href="https://github.com/torytech/musewhats" style="color:var(--green2)">github.com/torytech/musewhats</a><br>
@@ -94,26 +107,32 @@ Each person runs their own copy on their own Railway. Never use somebody else's 
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const deployBase='https://railway.com/new/template?template='+encodeURIComponent('https://github.com/torytech/musewhats')
+const store={get(k,d){try{return JSON.parse(localStorage.getItem('mw_'+k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem('mw_'+k,JSON.stringify(v))}catch(e){}}};
+let doneSteps=store.get('done',[]);
+function genKey(){const b=new Uint8Array(32);crypto.getRandomValues(b);return [...b].map(x=>x.toString(16).padStart(2,'0')).join('');}
+let savedKey=store.get('key','');
+if(!savedKey){savedKey=genKey();store.set('key',savedKey);}
+$('apiKey').value=savedKey;$('apiKey2').value=savedKey;
+function deployUrl(){return 'https://railway.com/new/template?template='+encodeURIComponent('https://github.com/torytech/musewhats')
  +'&envs='+encodeURIComponent('MUSEWHATS_API_KEY,WHATSAPP_DATA_PATH')
- +'&MUSEWHATS_API_KEYDesc='+encodeURIComponent('Paste the private key generated in Step 3 of the MuseWhats setup page')
- +'&WHATSAPP_DATA_PATHDesc='+encodeURIComponent('Type /data exactly')
- +'&WHATSAPP_DATA_PATHDefault='+encodeURIComponent('/data');
-$('deployBtn').href=deployBase;
-$('genKey').onclick=()=>{
- const b=new Uint8Array(32);crypto.getRandomValues(b);
- $('apiKey').value=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
- $('apiKey2').value=$('apiKey').value;update();
-};
+ +'&MUSEWHATS_API_KEYDesc='+encodeURIComponent('Already filled in for you by the MuseWhats setup page. Do not change it.')
+ +'&MUSEWHATS_API_KEYDefault='+encodeURIComponent(key())
+ +'&WHATSAPP_DATA_PATHDesc='+encodeURIComponent('Already filled in: /data')
+ +'&WHATSAPP_DATA_PATHDefault='+encodeURIComponent('/data');}
+function refreshDeploy(){$('deployBtn').href=deployUrl();}
+$('genKey').textContent='Make a new key instead';
+$('genKey').onclick=()=>{savedKey=genKey();store.set('key',savedKey);$('apiKey').value=savedKey;$('apiKey2').value=savedKey;refreshDeploy();update();};
 async function copyText(t,btn){try{await navigator.clipboard.writeText(t);const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1500);}catch(e){}}
 $('copyKey').onclick=e=>copyText($('apiKey').value,e.target);
 function cleanDomain(){let d=$('domain').value.trim().replace(/\/+$/,'');if(d&&!/^https?:\/\//i.test(d))d='https://'+d;return d;}
 function key(){return ($('apiKey').value||$('apiKey2').value).trim();}
 function update(){
- const d=cleanDomain(),k=key();
+ const d=cleanDomain(),k=key();store.set('domain',d);
  if(d){$('mcpOut').textContent=d+'/mcp';
   $('claudeMsg').textContent='Set up a custom connector for me. Name: MuseWhats. Transport: remote Streamable HTTP. URL: '+d+'/mcp. Authentication: Bearer token, header Authorization: Bearer '+(k||'MY-PRIVATE-KEY')+'. After connecting, list the tools and check whatsapp_status to confirm my WhatsApp is connected.';}
+ refreshDeploy();
 }
+$('domain').value=store.get('domain','');
 $('domain').oninput=update;$('apiKey2').oninput=update;
 $('qrBtn').onclick=()=>{
  const d=cleanDomain(),k=key(),out=$('qrOut');out.style.display='block';
@@ -123,6 +142,34 @@ $('qrBtn').onclick=()=>{
  window.open(url,'_blank','noopener');
 };
 $('copyMsg').onclick=e=>copyText($('claudeMsg').textContent,e.target);
+// Guided flow: progress, completion, auto-advance, resume where you stopped
+function currentStep(){for(let i=1;i<=5;i++){if(!doneSteps.includes(i))return i;}return 5;}
+function paint(scroll){
+ const cur=currentStep();
+ for(let i=1;i<=5;i++){const s=$('step'+i);s.classList.toggle('complete',doneSteps.includes(i));s.classList.toggle('active',i===cur);
+  s.querySelector('.num').textContent=doneSteps.includes(i)?'\u2713':i;}
+ const pct=Math.round(doneSteps.length/5*100);
+ $('barFill').style.width=pct+'%';
+ $('pText').textContent=doneSteps.length===5?'All done. Your MuseWhats is ready.':'Step '+cur+' of 5'+(doneSteps.length?' \u00b7 '+doneSteps.length+' completed':'');
+ if(scroll)$('step'+cur).scrollIntoView({behavior:'smooth',block:'start'});
+}
+document.querySelectorAll('[data-done]').forEach(btn=>{
+ btn.onclick=()=>{
+  const n=parseInt(btn.dataset.done);
+  if(n===3&&!($('chkDeploy').checked&&$('chkVolume').checked&&$('chkDomain').checked)){
+   alert('Please tick all three boxes first: deployed, storage added, and link generated.');return;}
+  if(n===4&&!cleanDomain()){alert('Please paste your Railway link above first, then open the QR page and scan it.');return;}
+  if(!doneSteps.includes(n))doneSteps.push(n);
+  store.set('done',doneSteps);paint(true);
+ };
+});
+['chkDeploy','chkVolume','chkDomain'].forEach(id=>{
+ $(id).checked=store.get(id,false);
+ $(id).onchange=()=>store.set(id,$(id).checked);
+});
+$('deployBtn').addEventListener('click',()=>{store.set('deployClicked',true);});
+update();paint(false);
+if(doneSteps.length&&doneSteps.length<5)setTimeout(()=>paint(true),400);
 </script>
 </body>
 </html>
