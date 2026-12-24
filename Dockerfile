@@ -5,6 +5,6 @@ ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 WORKDIR /app
 COPY server/package.json ./package.json
 RUN npm install --omit=dev
-COPY server/index.js ./index.js
+COPY server/index.js server/ops.js ./
 EXPOSE 3000
 CMD ["npm", "start"]
