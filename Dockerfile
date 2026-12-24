@@ -1,9 +1,26 @@
-FROM node:22-bookworm-slim
+# Official Puppeteer image matching puppeteer 24.38.0, the exact version
+# whatsapp-web.js 1.34.8 pins. It ships the Chrome for Testing build that
+# Puppeteer 24.38.0 was tested against, plus its system dependencies and
+# Node. The previous node:22-bookworm-slim + apt chromium pairing gave
+# Puppeteer a much older Chromium than its CDP protocol expects: WhatsApp
+# authenticated and reached ready, but every page evaluate (getState,
+# getNumberId, send) hung until timeout while the container sat idle.
+FROM ghcr.io/puppeteer/puppeteer:24.38.0
+
+# Railway mounts the session volume at /data root-owned, and the app must
+# write the WhatsApp session there; the image default user (pptruser)
+# cannot. Run as root (the app already launches Chrome with --no-sandbox).
+# Chrome itself stays in the image cache at /home/pptruser/.cache/puppeteer
+# (PUPPETEER_CACHE_DIR is set by the base image and readable by root).
+USER root
+
+# Use the Chrome bundled in the image; do not download another browser
+# during npm install, and do not point at /usr/bin/chromium (does not exist
+# in this image).
 ENV PUPPETEER_SKIP_DOWNLOAD=true
-RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation libasound2 libatk-bridge2.0-0 libatk1.0-0 libc6 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 libpango-1.0-0 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 xdg-utils && rm -rf /var/lib/apt/lists/*
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+
 WORKDIR /app
-COPY server/package.json ./package.json
+COPY server/package.json server/package-lock.json ./
 RUN npm install --omit=dev
 COPY server/index.js server/ops.js ./
 EXPOSE 3000
