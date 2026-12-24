@@ -1,22 +1,22 @@
 {
-    "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.12.1",
-        "@whiskeysockets/baileys": "7.3.0",
-        "express": "^5.1.0",
-        "jose": "^6.3.1",
-        "pino": "^9.6.0",
-        "qrcode": "^1.5.4",
-        "zod": "^3.25.0"
-    },
-    "engines": {
-        "node": ">=20"
-    },
-    "name": "musewhats-remote-server",
-    "private": true,
-    "scripts": {
-        "start": "node index.js",
-        "test": "node --test ops.test.js store.test.js"
-    },
-    "type": "module",
-    "version": "0.3.0"
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@whiskeysockets/baileys": "7.3.0",
+    "express": "^5.1.0",
+    "jose": "^6.3.1",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "zod": "^3.25.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "musewhats-remote-server",
+  "private": true,
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test ops.test.js store.test.js"
+  },
+  "type": "module",
+  "version": "0.4.0"
 }

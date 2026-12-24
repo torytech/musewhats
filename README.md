@@ -105,6 +105,8 @@ After connecting, ask Muse to list the available tools, then test with `whatsapp
 - `whatsapp_send_message`
 
 - `whatsapp_reply_message`
+- `whatsapp_post_status` (text, image or video status; media by https URL or base64)
+- `whatsapp_list_status`
 
 
 
@@ -115,6 +117,10 @@ Sending and replying must happen only after you approve the exact recipient and 
 WhatsApp operations are serialized, logged step-by-step (numbers masked, bodies never logged), and fail fast after 60 seconds naming the hung step. If a send outcome is uncertain, the server verifies against recent messages in the store before reporting, and says so explicitly rather than claiming success or failure. When operations misbehave while status shows connected, run `whatsapp_diagnostics` first and check the `[MuseWhats][op]` log lines.
 
 
+
+## Status posting and scheduling
+
+`whatsapp_post_status` posts a text, image or video status to your known contacts (or an explicit `audienceJids` list). To schedule a status, have your MCP client call it at the chosen time, for example with a Muse scheduled task: give Muse the exact text/media and time, and it posts then. Chats, contacts and recent messages are snapshotted to the volume (`store.json`) so a redeploy does not wipe the store or the status audience.
 
 ## Important limitations and risks
 

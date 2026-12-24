@@ -51,6 +51,30 @@ if (process.env.RESET_WHATSAPP_SESSION === 'true' || process.env.RESET_WWEBJS_SE
 fs.mkdirSync(authPath, { recursive: true });
 
 const store = createStore();
+const storePath = path.join(dataPath, 'store.json');
+try {
+  if (fs.existsSync(storePath)) {
+    store.restore(JSON.parse(fs.readFileSync(storePath, 'utf8')));
+    console.error('[MuseWhats] Restored store snapshot:', JSON.stringify(store.counts()));
+  }
+} catch (err) {
+  console.error('[MuseWhats] Could not restore store snapshot:', err?.message || err);
+}
+let saveTimer = null;
+function scheduleStoreSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      const tmp = `${storePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(store.snapshot()));
+      fs.renameSync(tmp, storePath);
+    } catch (err) {
+      console.error('[MuseWhats] Could not save store snapshot:', err?.message || err);
+    }
+  }, 5000);
+  saveTimer.unref?.();
+}
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
 
 let sock = null;
@@ -158,13 +182,13 @@ async function initializeWhatsApp() {
     current.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
       store.upsertChats(chats || []);
       store.upsertContacts(contacts || []);
-      store.addMessages(messages || []);
+      store.addMessages(messages || []); scheduleStoreSave();
     });
-    current.ev.on('chats.upsert', chats => store.upsertChats(chats || []));
+    current.ev.on('chats.upsert', chats => { store.upsertChats(chats || []); scheduleStoreSave(); });
     current.ev.on('chats.update', chats => store.updateChats(chats || []));
-    current.ev.on('contacts.upsert', contacts => store.upsertContacts(contacts || []));
+    current.ev.on('contacts.upsert', contacts => { store.upsertContacts(contacts || []); scheduleStoreSave(); });
     current.ev.on('contacts.update', contacts => store.upsertContacts(contacts || []));
-    current.ev.on('messages.upsert', ({ messages }) => store.addMessages(messages || []));
+    current.ev.on('messages.upsert', ({ messages }) => { store.addMessages(messages || []); scheduleStoreSave(); });
     current.ev.on('messages.update', updates => store.updateMessages(updates || []));
     current.ev.on('groups.upsert', groups => store.upsertChats((groups || []).map(g => ({ id: g.id, name: g.subject }))));
     current.ev.on('groups.update', groups => store.updateChats((groups || []).map(g => ({ id: g.id, name: g.subject }))));
@@ -306,8 +330,40 @@ function chatSummary(c) {
   };
 }
 
+async function postWhatsAppStatus(step, { text, caption, imageUrl, videoUrl, mediaBase64, mediaType, backgroundColor, font, audienceJids }) {
+  const kinds = [text, imageUrl, videoUrl, mediaBase64].filter(Boolean).length;
+  if (kinds !== 1) throw new Error('Provide exactly one of: text, imageUrl, videoUrl, mediaBase64');
+  let content;
+  if (text) {
+    content = { text, ...(backgroundColor ? { backgroundColor } : {}), ...(font !== undefined ? { font } : {}) };
+  } else if (imageUrl || (mediaBase64 && mediaType === 'image')) {
+    content = { image: imageUrl ? { url: imageUrl } : Buffer.from(mediaBase64, 'base64'), ...(caption ? { caption } : {}) };
+  } else if (videoUrl || (mediaBase64 && mediaType === 'video')) {
+    content = { video: videoUrl ? { url: videoUrl } : Buffer.from(mediaBase64, 'base64'), ...(caption ? { caption } : {}) };
+  } else {
+    throw new Error('mediaBase64 requires mediaType image or video');
+  }
+  let audience = Array.isArray(audienceJids) && audienceJids.length
+    ? audienceJids.map(normalizeJid)
+    : store.statusAudience();
+  const own = sock?.user?.id ? normalizeJid(sock.user.id) : null;
+  if (own && !audience.includes(own)) audience.push(own);
+  audience = [...new Set(audience)].slice(0, 1000);
+  step('postStatus', { kind: text ? 'text' : (imageUrl || mediaType === 'image') ? 'image' : 'video', audience: audience.length });
+  const sent = await withTimeout(
+    sock.sendMessage('status@broadcast', content, { statusJidList: audience }),
+    90000, 'postStatus:sendMessage');
+  if (sent) { store.addMessages([sent]); scheduleStoreSave(); }
+  return {
+    posted: Boolean(sent?.key?.id),
+    messageId: sent?.key?.id || null,
+    audienceCount: audience.length,
+    timestamp: Number(sent?.messageTimestamp) || Math.floor(Date.now() / 1000)
+  };
+}
+
 function createMcpServer() {
-  const server = new McpServer({ name: 'musewhats-remote', version: '0.3.0' });
+  const server = new McpServer({ name: 'musewhats-remote', version: '0.4.0' });
   server.tool('whatsapp_status', 'Check whether the personal WhatsApp session is connected.', {}, async () => out({ connected: ready, lastError, initAttempt }));
   server.tool('whatsapp_diagnostics', 'Read-only diagnostics: connection state, QR pending, store counts. Never hangs.', {}, async () => out(whatsappDiagnostics()));
   server.tool('whatsapp_list_chats', 'List recent WhatsApp chats with names, IDs and unread counts, from synced/live store data.', { limit: z.number().int().min(1).max(100).default(20) }, async ({ limit }) =>
@@ -377,11 +433,34 @@ function createMcpServer() {
       const result = await sendWhatsAppMessage(step, jid, message, target.raw);
       return out({ ...result, inReplyTo: messageId });
     }));
+  server.tool('whatsapp_post_status', 'Post a WhatsApp Status (text, image or video). Use only after the user explicitly approves the exact status content. Media can be an https imageUrl/videoUrl or mediaBase64 with mediaType. Audience defaults to known contacts.', {
+    text: z.string().min(1).max(700).optional(),
+    caption: z.string().max(1024).optional(),
+    imageUrl: z.string().url().optional(),
+    videoUrl: z.string().url().optional(),
+    mediaBase64: z.string().optional(),
+    mediaType: z.enum(['image', 'video']).optional(),
+    backgroundColor: z.string().optional(),
+    font: z.number().int().min(0).max(9).optional(),
+    audienceJids: z.array(z.string()).max(1000).optional()
+  }, async (args) =>
+    runWaOp('whatsapp_post_status', { kind: args.text ? 'text' : args.imageUrl || args.mediaType === 'image' ? 'image' : 'video' }, async step => {
+      needReady();
+      return out(await postWhatsAppStatus(step, args));
+    }));
+  server.tool('whatsapp_list_status', 'List WhatsApp Status posts currently in the store (synced/live), newest first, with poster name and caption.', { limit: z.number().int().min(1).max(100).default(50) }, async ({ limit }) =>
+    runWaOp('whatsapp_list_status', { limit }, async step => {
+      needReady(); step('store-listStatus');
+      const msgs = store.getMessages('status@broadcast', limit)
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .map(m => ({ id: m.id, poster: m.pushName || null, author: m.author, caption: m.body, type: m.type, hasMedia: m.hasMedia, timestamp: m.timestamp, fromMe: m.fromMe }));
+      return out(msgs);
+    }));
   return server;
 }
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // QR pairing page. The QR code is a pairing credential, so both routes require the
 // MUSEWHATS_API_KEY (query ?key= for browser use, or x-api-key / Bearer header).

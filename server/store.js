@@ -210,6 +210,33 @@ export function createStore(caps = {}) {
     },
     counts() {
       return { chats: chats.size, contacts: contacts.size, messages: messageTotal };
+    },
+    // Persist across redeploys so chats/contacts (and the status audience)
+    // survive a restart instead of resetting to empty.
+    snapshot() {
+      return {
+        chats: [...chats.values()],
+        contacts: [...contacts.values()],
+        messages: [...messages.values()].flatMap(byId => [...byId.values()].map(m => m.raw))
+      };
+    },
+    restore(snap) {
+      if (!snap || typeof snap !== 'object') return;
+      this.upsertChats(snap.chats || []);
+      this.upsertContacts(snap.contacts || []);
+      this.addMessages(snap.messages || []);
+    },
+    statusAudience() {
+      const set = new Set();
+      for (const c of contacts.values()) {
+        const jid = normalizeJid(c.id);
+        if (jid.endsWith('@s.whatsapp.net')) set.add(jid);
+      }
+      for (const c of chats.values()) {
+        const jid = normalizeJid(c.id);
+        if (jid.endsWith('@s.whatsapp.net')) set.add(jid);
+      }
+      return [...set];
     }
   };
 }
