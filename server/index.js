@@ -149,6 +149,27 @@ async function initializeWhatsApp() {
         lastError = null;
         initAttempt = 0;
         console.error(`[MuseWhats] WhatsApp session ready (Baileys${waVersion ? `, WA ${waVersion.join('.')}` : ''}, user ${maskId(current.user?.id || '')}).`);
+        // Repopulate chats/contacts after a restart so reads and the
+        // status audience do not stay empty until people message again.
+        (async () => {
+          try { await current.resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], true); } catch { /* best effort */ }
+          try {
+            const participating = await current.groupFetchAllParticipating();
+            for (const g of Object.values(participating || {})) {
+              store.upsertChats([{ id: g.id, name: g.subject }]);
+              const contacts = [];
+              for (const part of g.participants || []) {
+                const jid = normalizeJid(part.phoneNumber || part.id || '');
+                if (jid.endsWith('@s.whatsapp.net')) contacts.push({ id: jid });
+              }
+              store.upsertContacts(contacts);
+            }
+            scheduleStoreSave();
+            console.error('[MuseWhats] Store after repopulate:', JSON.stringify(store.counts()));
+          } catch (err) {
+            console.error('[MuseWhats] Repopulate failed:', err?.message || err);
+          }
+        })();
       }
       if (connection === 'close') {
         ready = false;
@@ -346,6 +367,31 @@ async function postWhatsAppStatus(step, { text, caption, imageUrl, videoUrl, med
   let audience = Array.isArray(audienceJids) && audienceJids.length
     ? audienceJids.map(normalizeJid)
     : store.statusAudience();
+  if (!audienceJids?.length && audience.length < 10) {
+    // Store was reset by a redeploy: rebuild the audience from group
+    // participants, which WhatsApp will always list for this account.
+    try {
+      step('rebuildAudience');
+      const participating = await withTimeout(sock.groupFetchAllParticipating(), 30000, 'postStatus:groupFetchAllParticipating');
+      const found = new Set(audience);
+      for (const g of Object.values(participating || {})) {
+        store.upsertChats([{ id: g.id, name: g.subject }]);
+        for (const part of g.participants || []) {
+          for (const cand of [part.phoneNumber, part.id]) {
+            if (!cand) continue;
+            const jid = normalizeJid(cand);
+            if (jid.endsWith('@s.whatsapp.net')) found.add(jid);
+          }
+        }
+      }
+      audience = [...found];
+      store.upsertContacts(audience.map(id => ({ id })));
+      scheduleStoreSave();
+      step('audienceRebuilt', { audience: audience.length });
+    } catch (err) {
+      step('audienceRebuildFailed', { error: err?.message || String(err) });
+    }
+  }
   const own = sock?.user?.id ? normalizeJid(sock.user.id) : null;
   if (own && !audience.includes(own)) audience.push(own);
   audience = [...new Set(audience)].slice(0, 1000);
