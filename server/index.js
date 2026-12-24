@@ -177,14 +177,20 @@ app.use(express.json({ limit: '1mb' }));
 // QR pairing page. The QR code is a pairing credential, so both routes require the
 // MUSEWHATS_API_KEY (query ?key= for browser use, or x-api-key / Bearer header).
 // Never log the key or the QR string, and never cache these responses.
-function qrAuthorized(req) {
+// Constant-time check of a presented value against MUSEWHATS_API_KEY. Returns
+// false when the key is not configured, so callers fall back to their other
+// auth (or reject) instead of ever matching an empty key. Never log the key.
+function apiKeyMatches(provided) {
   const expected = process.env.MUSEWHATS_API_KEY || '';
-  if (!expected) return false;
-  const auth = req.get('authorization') || '';
-  const provided = String(req.query.key || req.get('x-api-key') || (auth.startsWith('Bearer ') ? auth.slice(7) : ''));
-  const a = Buffer.from(provided);
+  if (!expected || !provided) return false;
+  const a = Buffer.from(String(provided));
   const b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function qrAuthorized(req) {
+  const auth = req.get('authorization') || '';
+  const provided = String(req.query.key || req.get('x-api-key') || (auth.startsWith('Bearer ') ? auth.slice(7) : ''));
+  return apiKeyMatches(provided);
 }
 function requireQrAuth(req, res, next) {
   res.set('Cache-Control', 'no-store');
@@ -242,6 +248,12 @@ app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
 app.use('/mcp', async (req, res, next) => {
   const auth = req.get('authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+
+  // Dual auth: a valid Auth0 JWT (checked below, with scope checks) OR the
+  // MUSEWHATS_API_KEY as a bearer token. The API key grants full read/write
+  // access to every tool, so treat it like a password. When the key is not
+  // configured this never matches and auth stays JWT-only.
+  if (apiKeyMatches(token)) return next();
 
   if (!token) {
     return res.status(401)
