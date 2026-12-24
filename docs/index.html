@@ -61,7 +61,6 @@ footer{color:var(--muted);text-align:center;font-size:13px;margin-top:28px;line-
 <section class="step" id="step3">
 <h2><span class="num">3</span>Deploy MuseWhats</h2>
 <p>Press the Deploy button below. Railway will open the official MuseWhats template with everything already set up: the server, the storage, the public link, and a private key generated for you automatically. You do not type any settings.</p>
-<button class="btn alt" id="copyKey" type="button">Copy key</button>
 <p>If Railway asks you to sign in, sign in with the account from Step 2, then press Deploy again.</p>
 <a class="btn" id="deployBtn" href="#" target="_blank" rel="noopener">Deploy MuseWhats on Railway</a>
 <ul>
@@ -106,19 +105,13 @@ Each person runs their own copy on their own Railway. Never use somebody else's 
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('mw_'+k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem('mw_'+k,JSON.stringify(v))}catch(e){}}};
 let doneSteps=store.get('done',[]);
-function genKey(){const b=new Uint8Array(32);crypto.getRandomValues(b);return [...b].map(x=>x.toString(16).padStart(2,'0')).join('');}
 let savedKey=store.get('key','');
-if(!savedKey){savedKey=genKey();store.set('key',savedKey);}
-$('apiKey').value=savedKey;$('apiKey2').value=savedKey;
+$('apiKey2').value=savedKey;
 function deployUrl(){return 'https://railway.com/deploy/musewhats';}
- +'&WHATSAPP_DATA_PATHDesc='+encodeURIComponent('Already filled in: /data')
- +'&WHATSAPP_DATA_PATHDefault='+encodeURIComponent('/data');}
 function refreshDeploy(){$('deployBtn').href=deployUrl();}
-$('genKey').textContent='Make a new key instead';
 async function copyText(t,btn){try{await navigator.clipboard.writeText(t);const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1500);}catch(e){}}
-$('copyKey').onclick=e=>copyText($('apiKey').value,e.target);
 function cleanDomain(){let d=$('domain').value.trim().replace(/\/+$/,'');if(d&&!/^https?:\/\//i.test(d))d='https://'+d;return d;}
-function key(){return ($('apiKey').value||$('apiKey2').value).trim();}
+function key(){return $('apiKey2').value.trim();}
 function update(){
  const d=cleanDomain(),k=key();store.set('domain',d);
  if(d){$('mcpOut').textContent=d+'/mcp';
@@ -126,7 +119,7 @@ function update(){
  refreshDeploy();
 }
 $('domain').value=store.get('domain','');
-$('domain').oninput=update;$('apiKey2').oninput=update;
+$('domain').oninput=update;$('apiKey2').oninput=()=>{store.set('key',key());update();};
 $('qrBtn').onclick=()=>{
  const d=cleanDomain(),k=key(),out=$('qrOut');out.style.display='block';
  if(!d||!k){out.textContent='Please fill in your Railway link and your private key first.';return;}
